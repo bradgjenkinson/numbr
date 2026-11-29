@@ -1850,24 +1850,16 @@ def api_register(db, q, body):
         bal += s * r['amount']
         r['balance'] = bal
     res = {'account': a, 'opening': opening, 'closing': bal, 'lines': out, 'shared': False}
-    shared = shared_accounts(db)
-    docs = shared_documents(db)
-    if shared or docs:
+    share = share_amounts(db)
+    if share:
         # The user's share of each line, as the reports see it (see report_lines). Shown only when it differs.
-        share = {}
-        for jid in {r['journal_id'] for r in out}:
-            jl = db.execute('SELECT l.id, l.account_id, a.subtype, l.amount, j.source FROM journal_lines l '
-                            'JOIN journals j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id '
-                            'WHERE l.journal_id=? ORDER BY l.id', (jid,)).fetchall()
-            amts, _ = share_journal([(x[1], x[2], x[3]) for x in jl], jl[0][4], shared, docs.get(jid, SHARE_FULL))
-            share.update({x[0]: amt for x, amt in zip(jl, amts)})
         sopen = 0
         if frm:
             sopen = s * sum(amt for aid, _, _, amt in report_lines(db, to=(D(frm) - dt.timedelta(days=1)).isoformat())
                             if aid == a['id'])
         sbal = sopen
         for r in out:
-            r['share'] = share[r['id']]
+            r['share'] = share.get(r['id'], r['amount'])
             sbal += s * r['share']
             r['share_balance'] = sbal
         if sopen != opening or any(r['share'] != r['amount'] for r in out):
@@ -2520,17 +2512,32 @@ def run_recurring(db, upto=None):
 # as a computed equity line, so every report still balances.
 # Lines in the 'partner' system account (partner contributions) are wholly the other owners' money: they
 # are never cut and are reported as part of the PARTNER line.
+#
+# Rounding: a share of an odd number of cents leaves a fraction of a cent. Rounding every line on its own
+# always pushes that fraction the same way, so the error builds up week after week. Instead each shared
+# bank account is rounded on its running total (a line's share is the rounded share of the balance after
+# it, less the rounded share of the balance before it), so the user's share of the balance is always the
+# properly rounded share of the real balance, and no line is more than a cent out. In a spend or receive
+# from that account the other lines then take exactly the bank line's share between them, and within a
+# journal cut lines are rounded on their running total too, so they add up exactly.
 
 def shared_accounts(db):
     return {r[0]: r[1] for r in db.execute("SELECT id, share_bp FROM accounts WHERE subtype='bank' AND share_bp<?",
                                            (SHARE_FULL,))}
 
 
+def rdiv(n, d):
+    """n / d in whole units, rounding half away from zero, without floats."""
+    if d < 0:
+        n, d = -n, -d
+    q, r = divmod(abs(n), d)
+    v = q + (1 if 2 * r >= d else 0)
+    return v if n >= 0 else -v
+
+
 def cut(amount, bp):
     """amount * bp / 10000 in whole cents, rounding half away from zero, without floats."""
-    q, r = divmod(abs(amount) * bp, SHARE_FULL)
-    v = q + (1 if 2 * r >= SHARE_FULL else 0)
-    return v if amount >= 0 else -v
+    return rdiv(amount * bp, SHARE_FULL)
 
 
 def shared_documents(db):
@@ -2539,34 +2546,69 @@ def shared_documents(db):
                                            'AND share_bp<?', (SHARE_FULL,))}
 
 
-def share_journal(lines, source, shared, doc_bp=SHARE_FULL):
-    """lines: [(account_id, subtype, amount)]. doc_bp is the share of a shared invoice/bill.
-    Returns (user's share of each line, PARTNER amount)."""
-    if doc_bp >= SHARE_FULL and not any(l[0] in shared for l in lines):
-        return [l[2] for l in lines], 0
-    banks = {shared.get(aid, SHARE_FULL) for aid, sub, _ in lines if sub == 'bank'}
-    if doc_bp < SHARE_FULL:
-        rest = doc_bp
-    else:
-        rest = banks.pop() if len(banks) == 1 and source != 'opening' else SHARE_FULL
-    out = []
-    for aid, sub, amt in lines:
-        if aid in shared:
-            out.append(cut(amt, shared[aid]))
-        elif sub in ('bank', 'ar', 'ap', 'partner'):
-            out.append(amt)
+def share_amounts(db):
+    """{journal_lines.id: user's share} for every line that is cut, over the whole ledger (the running totals
+    have to start at the first transaction, whatever range a report covers). Lines not in it count in full."""
+    shared = shared_accounts(db)
+    docs = shared_documents(db)
+    out = {}
+    if not shared and not docs:
+        return out
+    for aid, bp in shared.items():
+        run = done = 0
+        for lid, amt in db.execute('SELECT l.id, l.amount FROM journal_lines l JOIN journals j ON j.id=l.journal_id '
+                                   'WHERE l.account_id=? ORDER BY j.date, j.id, l.id', (aid,)):
+            run += amt
+            now_ = cut(run, bp)
+            out[lid] = now_ - done
+            done = now_
+    marks = ','.join('?' * len(shared))
+    sql = ('SELECT l.journal_id, l.id, l.account_id, a.subtype, l.amount, j.source FROM journal_lines l '
+           'JOIN journals j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id '
+           'WHERE l.journal_id IN (SELECT journal_id FROM invoices WHERE journal_id IS NOT NULL AND share_bp<?)')
+    args = [SHARE_FULL]
+    if shared:
+        sql += f' OR l.journal_id IN (SELECT journal_id FROM journal_lines WHERE account_id IN ({marks}))'
+        args += list(shared)
+    sql += ' ORDER BY l.journal_id, l.id'
+    for jid, grp in itertools.groupby(db.execute(sql, args), key=lambda r: r[0]):
+        grp = list(grp)
+        doc_bp = docs.get(jid, SHARE_FULL)
+        banks = {shared.get(r[2], SHARE_FULL) for r in grp if r[3] == 'bank'}
+        from_bank = False
+        if doc_bp < SHARE_FULL:
+            rest = doc_bp
+        elif len(banks) == 1 and grp[0][5] != 'opening':
+            rest, from_bank = banks.pop(), True
         else:
-            out.append(cut(amt, rest))
-    return out, -sum(out)
+            rest = SHARE_FULL
+        if rest >= SHARE_FULL:
+            continue
+        cuts = [r for r in grp if r[2] not in shared and r[3] not in ('bank', 'ar', 'ap', 'partner')]
+        if not cuts:
+            continue
+        whole = sum(r[4] for r in cuts)
+        fixed = sum(r[4] for r in grp if r[2] not in shared and r not in cuts)
+        if from_bank and not fixed:
+            # a spend/receive from one shared account: its other lines are exactly the bank line's share
+            target = -sum(out[r[1]] for r in grp if r[2] in shared)
+        else:
+            target = cut(whole, rest)
+        run = done = 0
+        for r in cuts:
+            run += r[4]
+            now_ = rdiv(run * target, whole) if whole else cut(run, rest)
+            out[r[1]] = now_ - done
+            done = now_
+    return out
 
 
 def report_lines(db, to=None, frm=None):
     """Yield (account_id, type, date, amount) for frm <= date <= to, with shared accounts and shared
-    invoices/bills cut to the user's share.
+    invoices/bills cut to the user's share (share_amounts()).
     Rows with account_id PARTNER (type 'equity') carry the other owners' part so each journal still balances."""
-    shared = shared_accounts(db)
-    docs = shared_documents(db)
-    sql = ('SELECT l.journal_id, j.date, j.source, l.account_id, a.type, a.subtype, l.amount FROM journal_lines l '
+    share = share_amounts(db)
+    sql = ('SELECT l.journal_id, j.date, l.id, l.account_id, a.type, a.subtype, l.amount FROM journal_lines l '
            'JOIN journals j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id WHERE 1=1')
     args = []
     if to:
@@ -2575,7 +2617,7 @@ def report_lines(db, to=None, frm=None):
     if frm:
         sql += ' AND j.date>=?'
         args.append(frm)
-    if not shared and not docs:
+    if not share:
         for r in db.execute(sql, args):
             if r[5] == 'partner':
                 yield PARTNER, 'equity', r[1], r[6]
@@ -2584,16 +2626,14 @@ def report_lines(db, to=None, frm=None):
         return
     sql += ' ORDER BY l.journal_id, l.id'
     for _, grp in itertools.groupby(db.execute(sql, args), key=lambda r: r[0]):
-        grp = list(grp)
-        amts, partner = share_journal([(r[3], r[5], r[6]) for r in grp], grp[0][2], shared,
-                                      docs.get(grp[0][0], SHARE_FULL))
-        for r, amt in zip(grp, amts):
-            if r[5] == 'partner':
-                partner += amt
-            else:
+        partner = 0         # whatever the user's lines leave unbalanced is the other owners' part
+        for r in grp:
+            if r[5] != 'partner':
+                amt = share.get(r[2], r[6])
+                partner -= amt
                 yield r[3], r[4], r[1], amt
         if partner:
-            yield PARTNER, 'equity', grp[0][1], partner
+            yield PARTNER, 'equity', r[1], partner
 
 
 def balances_as_at(db, date):
@@ -4142,10 +4182,11 @@ def dash_calendar(b, o):
         name = a['name']
         # Money out of this account, leaving out transfers between the user's own accounts. Shared accounts
         # count at the user's share, like the reports.
-        for d, amt in b.db.execute("SELECT j.date, l.amount FROM journal_lines l JOIN journals j ON j.id=l.journal_id "
-                                   "WHERE l.account_id=? AND l.amount<0 AND j.source<>'transfer' AND j.date>=? AND j.date<=?",
-                                   (a['id'], start.isoformat(), b.t)):
-            days[d] = days.get(d, 0) - cut(amt, a['share_bp'])
+        share = share_amounts(b.db) if a['share_bp'] < SHARE_FULL else {}
+        for d, lid, amt in b.db.execute("SELECT j.date, l.id, l.amount FROM journal_lines l JOIN journals j ON j.id=l.journal_id "
+                                        "WHERE l.account_id=? AND l.amount<0 AND j.source<>'transfer' AND j.date>=? AND j.date<=?",
+                                        (a['id'], start.isoformat(), b.t)):
+            days[d] = days.get(d, 0) - share.get(lid, amt)
     return {'name': name, 'start': start.isoformat(), 'end': b.t,
             'days': {d: v for d, v in days.items() if v > 0}}
 
