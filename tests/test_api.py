@@ -323,6 +323,34 @@ try:
     call('PUT', f'/api/accounts/{joint}', {'share_pct': 60})
     check(call('GET', '/api/reports/bs?to=2027-07&count=1')['balanced'], 'BS balances after FY rollover with a shared account')
 
+    # odd cents in a 50% account: shares are rounded on the running balance, so half-cents don't pile up
+    half = call('POST', '/api/accounts', {'name': 'Half joint', 'type': 'asset', 'subtype': 'bank', 'share_pct': 50})['id']
+    hexp = call('POST', '/api/accounts', {'name': 'Half groceries', 'type': 'expense', 'subtype': 'other'})['id']
+    hpl0 = call('GET', '/api/reports/pl?from=2026-10&to=2026-10')['net_profit_total']
+    call('POST', '/api/txn/transfer', {'date': '2026-10-05', 'from_account_id': A['1-1100'], 'to_account_id': half,
+                                       'amount': 100000})
+    for d, amt in (('2026-10-06', 1093), ('2026-10-07', 31141), ('2026-10-08', 2099)):
+        call('POST', '/api/txn/spend', {'date': d, 'bank_account_id': half, 'lines': [{'account_id': hexp, 'amount': amt}]})
+    call('POST', '/api/txn/spend', {'date': '2026-10-09', 'bank_account_id': half,
+                                    'lines': [{'account_id': hexp, 'amount': 333}, {'account_id': A['6-1200'], 'amount': 334}]})
+    # after the three spends: 656.67 full, half = 328.335 -> 328.34 (per-line rounding gave 328.32)
+    check(call('GET', f'/api/register?account_id={half}&to=2026-10-08')['share_closing'] == 32834,
+          'shared balance is the rounded half of an odd-cent real balance')
+    # after the split spend: 650.00 full, half = 325.00 exactly
+    hbs = call('GET', '/api/reports/bs?to=2026-10&count=1')
+    hrow = [r for r in hbs['sections'][0]['rows'] if r['account_id'] == half][0]
+    check(hrow['values'][0] == 32500, f"shared balance is the rounded half of the real balance {hrow['values'][0]}")
+    check(hbs['balanced'], 'BS still balances with odd-cent shares')
+    hpl = call('GET', '/api/reports/pl?from=2026-10&to=2026-10')
+    # each spend's expense equals its bank line's share: 5.46 + 155.71 + 10.49 + 3.34 (split 1.67 / 1.67)
+    check(hpl0 - hpl['net_profit_total'] == 546 + 15571 + 1049 + 334,
+          f"expenses take exactly the bank lines' share {hpl0 - hpl['net_profit_total']}")
+    hreg = call('GET', f'/api/register?account_id={half}')
+    check(hreg['share_closing'] == 32500 and [l['share'] for l in hreg['lines']] == [50000, -546, -15571, -1049, -334],
+          f"register shares follow the running balance {[l['share'] for l in hreg['lines']]}")
+    tb = call('GET', '/api/reports/tb')
+    check(tb['debit'] == tb['credit'], 'TB still balances with odd-cent shares')
+
     # shared invoices and bills: rent split 50/50, only the user's half reaches the P&L
     r = call('POST', '/api/invoices', {'kind': 'bill', 'contact_id': sup, 'date': '2026-10-25', 'share_pct': 0,
                                        'lines': [{'account_id': A['6-1600'], 'amount': 100000}]}, expect_ok=False)

@@ -64,7 +64,7 @@ All computed on request from `journal_lines` joined to `journals` and `accounts`
 
 ### Shared bank accounts and shared invoices/bills
 
-A bank account or credit card can be shared (e.g. a joint account), with `accounts.share_bp` < 10000 giving the user's share. The ledger always stores full amounts, so the account still reconciles to the real statement. All reports (P&L, balance sheet, trial balance, dashboard profit, and the "Your share" column in registers) read lines through `report_lines()`, which cuts them to the user's share per journal (`share_journal()`):
+A bank account or credit card can be shared (e.g. a joint account), with `accounts.share_bp` < 10000 giving the user's share. The ledger always stores full amounts, so the account still reconciles to the real statement. All reports (P&L, balance sheet, trial balance, dashboard profit, and the "Your share" column in registers) read lines through `report_lines()`, which cuts them to the user's share (`share_amounts()` works out every cut line once, over the whole ledger):
 
 - lines in a shared bank account are cut to that account's share;
 - if every bank line in the journal is in one shared account and the journal isn't the opening balances (a spend, receive, payment or journal from that account), its other lines are cut by the same share, except AR/AP, which stay full so the aged reports tie;
@@ -72,7 +72,7 @@ A bank account or credit card can be shared (e.g. a joint account), with `accoun
 
 An invoice or bill can also be shared (e.g. rent split with someone else): `invoices.share_bp` < 10000. Its journal still posts the full amount, and AR/AP stay full (the whole amount is owed), but `report_lines()` cuts its income/expense lines to the user's share (`shared_documents()` supplies the share per journal). Payments against it are normal payments. A recurring sale/bill template carries its own `share_bp`, which each generated invoice/bill copies. The API takes the share as `share_pct` (e.g. 50) on `POST/PUT /invoices` and `/recurring`; leaving it out of a `PUT /invoices` keeps the current share.
 
-Each line is rounded to the cent on its own. Whatever no longer balances belongs to the other owners and is posted to a pseudo account (`PARTNER`, id 0), shown as the computed equity line "Other owners' share" on the balance sheet and trial balance, so both still balance. Changing the share re-states all history, including locked periods.
+Shares are rounded to the cent on running totals, never line by line (rounding each line on its own pushes every half cent the same way, so the error builds up). In a shared bank account, a line's share is the rounded share of the balance after it less the rounded share of the balance before it, in date, journal, line order from the first transaction, so the user's share of the balance is always the rounded share of the real balance and no line is more than a cent out. In a spend or receive from one shared account, the other lines together take exactly the bank line's share; within a journal, cut lines are rounded on their running total so they add up exactly. A shared invoice/bill's lines together take the rounded share of their total. Whatever no longer balances belongs to the other owners and is posted to a pseudo account (`PARTNER`, id 0), shown as the computed equity line "Other owners' share" on the balance sheet and trial balance, so both still balance. Changing the share re-states all history, including locked periods.
 
 ### Partner contributions
 
