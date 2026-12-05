@@ -587,9 +587,11 @@ try:
             {'date': '2026-11-03', 'amount': -2000, 'description': 'HARDWARE STORE'},
             {'date': lock, 'amount': -300, 'description': 'BEAN CAFE 1'}]
     imp = call('POST', '/api/reconcile/import', {'account_id': bank1, 'lines': stmt})['results']
-    check([x['status'] for x in imp] == ['recommend', 'recommend', 'auto', 'auto', 'none', 'locked'],
+    # bank1 was last reconciled on 31/07/2026, so the lock-dated line is left out before any rule runs
+    check([x['status'] for x in imp] == ['recommend', 'recommend', 'auto', 'auto', 'none', 'before_recon'],
           f"import applies rules by amount and text {[x['status'] for x in imp]}")
     check(imp[0]['rule_name'] == 'Coffee' and imp[2]['rule_name'] == 'Lunch' and imp[3]['rule_id'] == interest, 'import names the rule used')
+    manual_jid = manual
     mline = call('GET', f'/api/journals/{manual}')['lines']
     mbank = [l for l in mline if l['role'] == 'bank'][0]['id']
     check(imp[2].get('possible_dup_line_id') == mbank, 'rule wins but flags the similar hand-entered item')
@@ -643,9 +645,17 @@ try:
                                     'statement_balance': rc['cleared_balance'] + sum(l['amount'] for l in upto),
                                     'line_ids': [l['id'] for l in upto], 'bank_text': {str(mbank): 'EFTPOS LUNCH PLACE'}})
     check(call('GET', f"/api/journals/{imp[0]['journal_id']}")['reviewed'] == 1, 'reconciling a recommended transaction marks it reviewed')
-    d2 = call('POST', '/api/reconcile/import', {'account_id': bank1, 'lines': [{'date': '2026-11-02', 'amount': -1550, 'description': 'EFTPOS  lunch place'}]})
-    check(d2['results'][0]['status'] == 'duplicate' and d2['results'][0]['reconciled'] is True,
-          'a matched hand-entered item is recognised on the next import')
+    check(call('GET', f'/api/journals/{manual_jid}')['bank_text'] == 'EFTPOS LUNCH PLACE', 'reconcile stores statement text on a matched hand-entered item')
+    # statement lines dated before the last reconciliation (04/11/2026) are left out entirely
+    n_journals = len(call('GET', '/api/journals'))
+    d2 = call('POST', '/api/reconcile/import', {'account_id': bank1, 'lines': [
+        {'date': '2026-11-02', 'amount': -1550, 'description': 'EFTPOS  lunch place'},
+        {'date': '2026-11-03', 'amount': -450, 'description': 'BEAN CAFE OLD'},
+        {'date': '2026-11-04', 'amount': -1234, 'description': 'ON THE RECON DATE'}]})
+    check([x['status'] for x in d2['results']] == ['before_recon', 'before_recon', 'none'] and d2['counts'].get('before_recon') == 2
+          and d2['last_reconciled'] == '2026-11-04',
+          f"lines before the last reconciliation are left out; the reconciliation date itself is kept {[x['status'] for x in d2['results']]}")
+    check(len(call('GET', '/api/journals')) == n_journals, 'no rule runs on lines before the last reconciliation')
     # deleting rules
     call('DELETE', f'/api/rules/{coffee}')
     check(coffee not in [x['id'] for x in call('GET', '/api/rules')], 'deleted rule leaves the list')
