@@ -3950,11 +3950,6 @@ class DashBooks:
         b = self.budget.get(ym, {})
         return sum(-SIGN[self.types[a]] * v for a, v in b.items() if a in self.types)
 
-    def budget_to_date_part(self, amount_for_month):
-        """The current month's budget counted up to today (days so far / days in the month), in whole cents."""
-        d = D(self.t)
-        return round_div(amount_for_month * d.day, calendar.monthrange(d.year, d.month)[1])
-
     def last12(self):
         return [ym_add(self.cur, i - 11) for i in range(12)]
 
@@ -4008,7 +4003,7 @@ def dash_profit_forecast(b):
             brun += b.budget_profit(m)
             budget.append(brun)
         out.update(forecast=forecast, budget=budget,
-                   budget_to_date=(budget[cur_i - 1] if cur_i else 0) + b.budget_to_date_part(b.budget_profit(b.cur)))
+                   budget_to_date=budget[cur_i])
     return out
 
 
@@ -4029,9 +4024,9 @@ def dash_budget_used(b, o):
 
     def budget_of(ids):
         months = [sum(b.budget.get(m, {}).get(a, 0) for a in ids) for m in b.fy_months]
-        if o['mode'] == 'full_year':
-            return sum(months)
-        return sum(months[:cur_i]) + b.budget_to_date_part(months[cur_i])
+        # "So far" counts this month's budget in full: a bill paid in one go early in the month would otherwise
+        # look many times over a budget cut by days gone.
+        return sum(months if o['mode'] == 'full_year' else months[:cur_i + 1])
 
     def row(name, ids, ref):
         return {'name': name, 'ref': ref, 'budget': budget_of(ids), 'actual': b.between(ids, frm, b.t)}

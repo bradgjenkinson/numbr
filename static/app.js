@@ -853,7 +853,7 @@ function drawBudgetUsed(w, d) {
       <div class="bul-t" ${tipOf(`${r.name}: ${Math.round(pct)}% of the ${full ? 'year\'s budget' : 'budget so far'} used`)}><i style="width:${Math.min(r.actual / max, 1) * 100}%;background:var(--${over ? 'out' : 'in'})"></i><b style="left:${r.budget / max * 100}%"></b></div></div>`;
   }).join('') + (d.more ? `<div class="muted" style="font-size:12px">and ${d.more} more ${d.by === 'group' ? 'group' : 'account'}${d.more === 1 ? '' : 's'} with a budget. Use ${chosen || left ? 'Change' : 'Choose'} to pick which ones show or leave some out.</div>` : '');
   return { title: 'Budget used so far', tools,
-    sub: (full ? `Spending so far in ${d.fy_label} against the budget for the whole year.` : `Spending so far in ${d.fy_label} against the budget up to today.`) +
+    sub: (full ? `Spending so far in ${d.fy_label} against the budget for the whole year.` : `Spending so far in ${d.fy_label} against the budget up to the end of this month.`) +
       ` ${d.sort === 'spent' ? 'Most spent' : 'Most of its budget used'} first.` +
       (chosen ? '' : ` Showing the ${d.by === 'group' ? 'groups' : 'accounts'} that have ${d.sort === 'spent' ? 'spent the most' : 'used the most of their budget'}` +
         (d.excluded ? `, except the ${d.excluded === 1 ? 'one' : d.excluded} you left out` : '') + '.'),

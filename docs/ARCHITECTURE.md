@@ -139,7 +139,7 @@ The Dashboard shows the visuals the user picks, in the order they choose. Like r
 - **Figures.**
   - `DashBooks` makes one pass over `report_lines()` up to today, so shared accounts and shared invoices count at the user's share. Budgets are read from `budget_amounts`.
   - Balance sheet accounts use the balance at month end, and today for the current month. P&L accounts use the total for the period.
-  - The profit forecast adds each later month's budgeted net profit to the actual profit so far. Comparisons with the budget "so far" include the current month's budget pro rata by day.
+  - The profit forecast adds each later month's budgeted net profit to the actual profit so far. Comparisons with the budget "so far" include the current month's budget in full, not pro rata by day, so a bill paid in one go early in the month doesn't look overspent.
   - The bank spending calendar leaves out `transfer` journals.
   - Coming up projects active recurring templates with `advance()`.
 - **Drawing.** The charts are hand-drawn SVG in `app.js` (`DASH_DRAW`), with no library, so the app still works offline.

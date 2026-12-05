@@ -1416,6 +1416,12 @@ try:
     call('PUT', '/api/dashboard/layout', {'layout': layout})
     bu = [r for r in W['bu']['rows'] if r['ref'] == {'account_id': dexp}]
     check(bu and bu[0]['budget'] == 1200000 and bu[0]['actual'] >= 1234, "budget used compares spending with the whole year's budget")
+    ci = dfy_months.index(cur)
+    check(pf['budget_to_date'] == pf['budget'][ci], "profit outlook counts this month's budget in full, not by days gone")
+    sf = call('PUT', '/api/dashboard/layout', {'layout': [{'id': 'bsf', 'type': 'budget_used', 'opts': {'mode': 'to_date', 'track': [{'account_id': dexp}]}}]})['widgets']['bsf']
+    check(sf['rows'][0]['budget'] == 100000 * (ci + 1),
+          f"budget used so far counts this month's budget in full, so a bill paid early in the month isn't overspent ({sf['rows'][0]['budget']})")
+    call('PUT', '/api/dashboard/layout', {'layout': layout})
     bug = call('POST', '/api/groups', {'name': 'Dash budget group', 'type': 'expense'})['id']
     call('PUT', f'/api/accounts/{dexp}', {'name': 'Dash expense', 'type': 'expense', 'group_id': bug})
     bw = call('PUT', '/api/dashboard/layout', {'layout': [
