@@ -2143,15 +2143,20 @@ async function reconcilePage() {
         const res = await api('POST', '/api/reconcile/import', { account_id: target, lines, mapping });
         const ta = acct(target); if (ta) ta.csv_map = mapping; // remembered for next time (saved on the account)
         lines.forEach((l, i) => Object.assign(l, res.results[i]));
+        // Lines dated before the last reconciliation are left out: that period is already settled.
+        const kept = lines.filter(l => l.status !== 'before_recon'), old = lines.length - kept.length;
+        const oldNote = old ? `${old} line${old === 1 ? '' : 's'} dated before the last reconciliation (${dfmt(res.last_reconciled)}) left out` : '';
+        if (!kept.length) { toast(`Nothing imported: every line is dated before the last reconciliation (${dfmt(res.last_reconciled)})`, true); return; }
         if (String(target) !== String(acc)) { R.account_id = target; R.ticked = new Set(); R.statement_balance = ''; R.statement_date = null; }
-        R.csv = lines;
-        const maxD = lines.reduce((m, l) => (l.date > m ? l.date : m), '');
+        R.csv = kept;
+        const maxD = kept.reduce((m, l) => (l.date > m ? l.date : m), '');
         if (maxD) R.statement_date = maxD;  // the statement runs up to its last line
         const n = res.counts, parts = [];
         if (n.auto) parts.push(`${n.auto} auto-applied`);
         if (n.recommend) parts.push(`${n.recommend} to review`);
         if (n.duplicate) parts.push(`${n.duplicate} already in numbr`);
-        toast(`Imported ${lines.length} statement lines into ${acct(target).name}${parts.length ? ': ' + parts.join(', ') : ''}`);
+        if (oldNote) parts.push(oldNote);
+        toast(`Imported ${kept.length} statement lines into ${acct(target).name}${parts.length ? ': ' + parts.join(', ') : ''}`);
         go(`#/reconcile?account=${target}`);
       } catch (err) { fail(err); }
     });

@@ -2232,6 +2232,7 @@ def csv_mapping_json(m):
 @route('POST', '/api/reconcile/import')
 def api_reconcile_import(db, q, body):
     """Process statement lines from a CSV for one bank account. For each line, in order:
+    0. before_recon: dated before this account's last reconciliation, so it's left out (that period is settled)
     1. duplicate: same date, amount and statement text as a line already in this account, so it's skipped
     2. rule: the first matching active rule creates a spend/receive transaction (rules win over hand-entered items;
        a similar hand-entered item is reported as a possible double-up)
@@ -2275,10 +2276,18 @@ def api_reconcile_import(db, q, body):
     bank_ids = {r[0] for r in db.execute("SELECT id FROM accounts WHERE subtype='bank'")}
     flagged = set()
     lock = get_setting(db, 'lock_date')
+    last_recon = scalar(db, 'SELECT MAX(statement_date) FROM reconciliations WHERE account_id=?', (a['id'],))
     out, counts = [], {}
     for it in items:
         res = {'status': 'none'}
         k = (it['date'], it['amount'], norm_text(it['description']))
+        if last_recon and it['date'] < last_recon:
+            # Before the last reconciliation: that period is settled, so the line is left out entirely
+            # (no duplicate check, no rule, nothing created).
+            res = {'status': 'before_recon'}
+            counts['before_recon'] = counts.get('before_recon', 0) + 1
+            out.append(res)
+            continue
         rule = next((r for r, rx in rules if rule_matches(r, rx, a['id'], it['amount'], it['description'])), None)
         if seen.get(k):
             # Already in numbr. Report which line, so the screen can still tick it if it isn't reconciled yet.
@@ -2332,7 +2341,7 @@ def api_reconcile_import(db, q, body):
         counts[res['status']] = counts.get(res['status'], 0) + 1
         out.append(res)
     audit(db, 'bank_import', 'account', a['id'], {'lines': len(items), **counts})
-    return {'results': out, 'counts': counts}
+    return {'results': out, 'counts': counts, 'last_reconciled': last_recon}
 
 
 # ----------------------------------------------------------------------------
